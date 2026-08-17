@@ -23,19 +23,25 @@ inputs:
 outputs:
   app_id:
     description: GitHub App ID, for actions/create-github-app-token
+    value: ${{ steps.fetch.outputs.app_id }}
   app_private_key:
     description: GitHub App private key (PEM, whitespace-normalized)
+    value: ${{ steps.fetch.outputs.app_private_key }}
   opencode_api_key:
     description: Model provider API key
+    value: ${{ steps.fetch.outputs.opencode_api_key }}
   opencode_prompt:
     description: System prompt for issue/PR handling
+    value: ${{ steps.fetch.outputs.opencode_prompt }}
   pr_review_prompt:
     description: Extra prompt for PR review (may be empty)
+    value: ${{ steps.fetch.outputs.pr_review_prompt }}
 
 runs:
   using: composite
   steps:
     - name: Fetch and parse config
+      id: fetch
       shell: bash
       env:
         CF_CONFIG_URL: ${{ inputs.url }}
@@ -43,7 +49,25 @@ runs:
         REPO: ${{ inputs.repo || github.repository }}
       run: |
         set -euo pipefail
-        resp=$(curl -fsS --retry 3 -H "Authorization: Bearer $GH_TOKEN" "$CF_CONFIG_URL?repo=$REPO")
+        tmp=$(mktemp)
+        set +e
+        http_code=$(curl -sS --retry 3 -o "$tmp" -w '%{http_code}' \
+          -H "Authorization: Bearer $GH_TOKEN" "$CF_CONFIG_URL?repo=$REPO")
+        curl_exit=$?
+        set -e
+        if [[ $curl_exit -ne 0 ]]; then
+          echo "::error::无法连接 CF Worker (curl exit $curl_exit)"
+          rm -f "$tmp"
+          exit $curl_exit
+        fi
+        if [[ "$http_code" != "200" ]]; then
+          echo "::error::CF Worker 返回 HTTP $http_code，响应体:"
+          cat "$tmp"
+          rm -f "$tmp"
+          exit 22
+        fi
+        resp=$(cat "$tmp")
+        rm -f "$tmp"
         echo "$resp" | jq -e '.APP_ID and .APP_PRIVATE_KEY and .OPENCODE_API_KEY and .OPENCODE_PROMPT' >/dev/null
         echo "app_id=$(echo "$resp" | jq -r .APP_ID)" >>"$GITHUB_OUTPUT"
         # 私钥清洗: 处理 CF 面板吞换行(变空格)/字面 \n/\r 等畸形, 提取 base64 重新折行
