@@ -1,10 +1,6 @@
 name: Fetch config from CF Worker
 description: >-
-  Fetch bot configuration (GitHub App ID + private key, model API key and
-  prompts) from a Cloudflare Worker at workflow runtime. Normalizes the PEM
-  private key so it survives whitespace mangling (e.g. Cloudflare's dashboard
-  collapsing newlines to spaces). Works on fork PRs where GitHub secrets are
-  unavailable.
+  Fetch bot configuration
 author: takanashi-hoshino-agent
 
 branding:
