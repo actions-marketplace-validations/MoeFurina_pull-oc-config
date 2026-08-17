@@ -1,0 +1,80 @@
+name: Fetch config from CF Worker
+description: >-
+  Fetch bot configuration (GitHub App ID + private key, model API key and
+  prompts) from a Cloudflare Worker at workflow runtime. Normalizes the PEM
+  private key so it survives whitespace mangling (e.g. Cloudflare's dashboard
+  collapsing newlines to spaces). Works on fork PRs where GitHub secrets are
+  unavailable.
+author: takanashi-hoshino-agent
+
+branding:
+  icon: cloud
+  color: orange
+
+inputs:
+  url:
+    description: >-
+      Full Cloudflare Worker config URL, e.g.
+      https://bot-storage.example.com/config (the action appends ?repo=).
+    required: true
+  repo:
+    description: >-
+      Repository to fetch config for, as owner/name.
+      Defaults to the repository running the workflow.
+    required: false
+    default: ''
+
+outputs:
+  app_id:
+    description: GitHub App ID, for actions/create-github-app-token
+  app_private_key:
+    description: GitHub App private key (PEM, whitespace-normalized)
+  opencode_api_key:
+    description: Model provider API key
+  opencode_prompt:
+    description: System prompt for issue/PR handling
+  pr_review_prompt:
+    description: Extra prompt for PR review (may be empty)
+
+runs:
+  using: composite
+  steps:
+    - name: Fetch and parse config
+      shell: bash
+      env:
+        CF_CONFIG_URL: ${{ inputs.url }}
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ inputs.repo || github.repository }}
+      run: |
+        set -euo pipefail
+        resp=$(curl -fsS --retry 3 -H "Authorization: Bearer $GH_TOKEN" "$CF_CONFIG_URL?repo=$REPO")
+        echo "$resp" | jq -e '.APP_ID and .APP_PRIVATE_KEY and .OPENCODE_API_KEY and .OPENCODE_PROMPT' >/dev/null
+        echo "app_id=$(echo "$resp" | jq -r .APP_ID)" >>"$GITHUB_OUTPUT"
+        # 私钥清洗: 处理 CF 面板吞换行(变空格)/字面 \n/\r 等畸形, 提取 base64 重新折行
+        raw=$(echo "$resp" | jq -r .APP_PRIVATE_KEY | sed 's/\\n/\n/g' | tr -d '\r')
+        header=$(printf '%s' "$raw" | sed -n 's/.*\(-----BEGIN [^-]*-----\).*/\1/p' | head -1)
+        footer=$(printf '%s' "$raw" | sed -n 's/.*\(-----END [^-]*-----\).*/\1/p' | head -1)
+        body=$(printf '%s' "$raw" | sed 's/-----BEGIN [^-]*-----//' | sed 's/-----END [^-]*-----//' | tr -d '[:space:]')
+        if [[ -z "$header" || -z "$footer" || -z "$body" ]]; then
+          echo "::error::APP_PRIVATE_KEY 不是合法 PEM（缺 -----BEGIN/-----END 或 base64 内容），请检查 Cloudflare 里的填写"
+          exit 1
+        fi
+        pem="$header
+        $(printf '%s' "$body" | fold -w 64)
+        $footer"
+        {
+          echo "app_private_key<<CF_EOF"
+          echo "$pem"
+          echo "CF_EOF"
+        } >>"$GITHUB_OUTPUT"
+        echo "opencode_api_key=$(echo "$resp" | jq -r .OPENCODE_API_KEY)" >>"$GITHUB_OUTPUT"
+        {
+          echo "opencode_prompt<<CF_EOF"
+          echo "$resp" | jq -r .OPENCODE_PROMPT
+          echo "CF_EOF"
+        } >>"$GITHUB_OUTPUT"
+        {
+          echo "pr_review_prompt<<CF_EOF"
+          echo "$resp" | jq -r .PR_REVIEW_PROMPT
+          echo "CF_EOF"
+        } >>"$GITHUB_OUTPUT"
