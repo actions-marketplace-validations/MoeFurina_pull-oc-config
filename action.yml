@@ -87,7 +87,14 @@ runs:
           echo "$pem"
           echo "CF_EOF"
         } >>"$GITHUB_OUTPUT"
-        echo "opencode_api_key=$(echo "$resp" | jq -r .OPENCODE_API_KEY)" >>"$GITHUB_OUTPUT"
+                echo "opencode_api_key=$(echo "$resp" | jq -r .OPENCODE_API_KEY)" >>"$GITHUB_OUTPUT"
+        # 屏蔽敏感值: 否则这些值会以明文出现在 workflow 日志的 env:/with: 里
+        # (它们来自 action 输出, GitHub 不识别为 secret, 不会自动打码)
+        # add-mask 只支持单行, 私钥按行逐个屏蔽, 之后日志中全部显示为 ***
+        printf '%s\n' "$pem" | while IFS= read -r line; do
+          [[ -n "$line" ]] && echo "::add-mask::$line"
+        done
+        echo "::add-mask::$(echo "$resp" | jq -r .OPENCODE_API_KEY)"
         {
           echo "opencode_prompt<<CF_EOF"
           echo "$resp" | jq -r .OPENCODE_PROMPT
